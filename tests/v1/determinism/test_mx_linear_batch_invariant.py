@@ -25,14 +25,14 @@ SEED = 0
 # partial sums are exact, so a reordering of them would be invisible.
 SCALE_SPREAD = 15
 
-# AITER tunes its ASM GEMM for the N=8192 shapes.
+# (N, K, use_asm_gemm): AITER tunes its ASM GEMM for the N=8192 shapes.
 MXFP4_CASES = [
-    (4096, 2048),
-    (2048, 6144),
-    (4608, 7168),
-    (8192, 2048),
-    (8192, 1024),
-    (8192, 14336),
+    (4096, 2048, False),
+    (2048, 6144, False),
+    (4608, 7168, False),
+    (8192, 2048, True),
+    (8192, 1024, True),
+    (8192, 14336, True),
 ]
 
 MXFP8_CASES = [(4096, 2048), (2048, 6144), (1024, 768), (1536, 1024)]
@@ -111,8 +111,8 @@ def _mxfp8_weights(n: int, k: int):
 
 
 @requires_mx
-@pytest.mark.parametrize("n,k", MXFP4_CASES)
-def test_mxfp4_linear_is_batch_invariant(n: int, k: int):
+@pytest.mark.parametrize("n,k,use_asm_gemm", MXFP4_CASES)
+def test_mxfp4_linear_is_batch_invariant(n: int, k: int, use_asm_gemm: bool):
     """The kernel picks its GEMM per layer while loading, so
     VLLM_BATCH_INVARIANT (set by conftest) must be on before it is built."""
     pytest.importorskip("aiter")
@@ -127,6 +127,7 @@ def test_mxfp4_linear_is_batch_invariant(n: int, k: int):
     layer.weight = Parameter(weight, requires_grad=False)
     layer.weight_scale = Parameter(weight_scale, requires_grad=False)
     kernel.process_weights_after_loading(layer)
+    assert kernel.use_asm_gemm is use_asm_gemm
     x = torch.randn(max(MXFP4_TOKEN_COUNTS), k, device="cuda", dtype=torch.bfloat16)
 
     probes = {

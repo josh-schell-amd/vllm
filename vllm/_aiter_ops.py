@@ -993,6 +993,7 @@ def _rocm_aiter_mxfp4_gemm_dynamic_quant_impl(
                 weight_scale.view(x_s.dtype),
                 dtype=out_dtype,
                 bpreshuffle=True,
+                batch_invariant=envs.VLLM_BATCH_INVARIANT,
             )
         return y[:M]
     else:
