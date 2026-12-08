@@ -354,6 +354,40 @@ def test_context_prefill_warmup_reserves_drafting_slots():
     assert prefill_output.total_num_scheduled_tokens + num_reqs <= runner.max_num_tokens
 
 
+def test_context_attention_warmup_reaches_full_budget_and_cached_context():
+    """The ROCm context warmup runs the batches chunked prefill and prefix
+    hits produce: one step at the full token budget, and prefix-hit steps
+    whose cached context sits below and above AITER's 4096-token KV-length
+    switch."""
+    from vllm.model_executor.warmup.attention_warmup import (
+        context_attention_warmup,
+    )
+
+    runner = _make_runner([_attention_group()], num_lookahead_tokens=0)
+    runner.max_model_len = runner.max_num_tokens = 8192
+    runner.scheduler_config.max_num_batched_tokens = 8192
+    runner.kv_cache_config.num_blocks = 2048
+    outputs: list[SchedulerOutput] = []
+    worker = SimpleNamespace(
+        model_runner=runner,
+        scheduler_config=runner.scheduler_config,
+        vllm_config=runner.vllm_config,
+        execute_model=outputs.append,
+        sample_tokens=lambda grammar_output: None,
+    )
+
+    context_attention_warmup(worker)
+
+    assert max(o.total_num_scheduled_tokens for o in outputs) == 8192
+    contexts = sorted(
+        request.num_computed_tokens
+        for output in outputs
+        for request in output.scheduled_new_reqs
+        if request.num_computed_tokens
+    )
+    assert contexts[0] < 4096 < contexts[-1]
+
+
 def test_context_prefill_warmup_is_capped_by_the_committable_blocks():
     runner = _make_runner([_attention_group()], num_lookahead_tokens=0)
     blocks_per_req = cdiv(MAX_MODEL_LEN, BLOCK_SIZE)

@@ -296,6 +296,46 @@ def test_rocm_resolves_the_mori_all2all_backend(monkeypatch, backend: str) -> No
     assert calls == expected
 
 
+@pytest.mark.parametrize(
+    ("aiter_enabled", "optimization_level", "enable_jit_warmup", "user", "expected"),
+    [
+        pytest.param(True, OptimizationLevel.O2, True, None, True, id="aiter"),
+        pytest.param(False, OptimizationLevel.O2, True, None, False, id="no-aiter"),
+        pytest.param(True, OptimizationLevel.O0, True, None, False, id="O0"),
+        pytest.param(True, OptimizationLevel.O2, False, None, False, id="no-jit"),
+        pytest.param(True, OptimizationLevel.O2, True, False, False, id="user-off"),
+        pytest.param(False, OptimizationLevel.O0, False, True, True, id="user-on"),
+    ],
+)
+def test_rocm_defaults_aiter_gemm_warmup_on_with_aiter(
+    monkeypatch,
+    aiter_enabled: bool,
+    optimization_level: OptimizationLevel,
+    enable_jit_warmup: bool,
+    user: bool | None,
+    expected: bool,
+) -> None:
+    """With AITER on, ROCm builds AITER's per-M-bucket GEMM kernels at startup
+    unless startup is meant to be fast (-O0, JIT warmup off) or the user set
+    the flag."""
+    from vllm._aiter_ops import rocm_aiter_ops
+    from vllm.platforms.rocm import RocmPlatform
+
+    config = VllmConfig(optimization_level=optimization_level)
+    config.kernel_config.enable_jit_warmup = enable_jit_warmup
+    config.kernel_config.enable_rocm_aiter_gemm_warmup = user
+    monkeypatch.setattr(rocm_aiter_ops, "is_enabled", lambda: aiter_enabled)
+
+    RocmPlatform.apply_config_platform_defaults(config)
+
+    assert config.kernel_config.enable_rocm_aiter_gemm_warmup is expected
+
+
+@pytest.mark.skipif(current_platform.is_rocm(), reason="ROCm defaults it on")
+def test_aiter_gemm_warmup_defaults_off_without_rocm() -> None:
+    assert VllmConfig().kernel_config.enable_rocm_aiter_gemm_warmup is False
+
+
 def _sampling_replay_config(
     *,
     return_sampling_mask: bool = True,

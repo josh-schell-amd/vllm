@@ -181,6 +181,38 @@ def test_writes_into_supplied_out():
     assert torch.equal(out, rocm_bf16x3.bf16x3_router_gemm(x, split))
 
 
+@pytest.mark.parametrize(("hidden_size", "num_experts"), ROUTER_SHAPES)
+def test_jit_warmup_covers_every_serving_token_count(
+    hidden_size: int, num_experts: int
+):
+    """Startup warmup compiles every reduction variant serving reaches, so the
+    first large prefill does not JIT compile it."""
+    from types import SimpleNamespace
+
+    from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
+
+    _requires_gfx950()
+    kernel = rocm_bf16x3.reduce_terms.kernel
+    # Drop variants earlier tests compiled, which would hide a gap.
+    kernel.device_caches.clear()
+    registry = JitWarmupRegistry(SimpleNamespace())
+    with registry.activate():
+        rocm_bf16x3.reduce_terms.register_warmup(num_experts=num_experts)
+    registry.warmup()
+
+    def num_variants() -> int:
+        return sum(len(cache[0]) for cache in kernel.device_caches.values())
+
+    warmed = num_variants()
+    assert warmed
+    _, w = _inputs(1, hidden_size, num_experts)
+    split = rocm_bf16x3.split_bf16x3(w)
+    for num_tokens in (2048, 2049, 2050, 2063, 2064, 4096, 8191, 16385):
+        x, _ = _inputs(num_tokens, hidden_size, num_experts)
+        rocm_bf16x3.bf16x3_router_gemm(x, split)
+    assert num_variants() == warmed
+
+
 def test_validates_layout_assumptions():
     """The reduction assumes a contiguous (TERMS, E, K) split and a contiguous
     out; nothing in the kernel enforces either."""

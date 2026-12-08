@@ -218,6 +218,8 @@ class GateLinear(ReplicatedLinear):
         self._register_ll_fp32w_warmup()
         if self.allow_bf16x3_router_gemm and is_hopper:
             self._register_sm90_bf16x3_warmup()
+        if self._rocm_bf16x3_weight_eligible:
+            self._register_rocm_bf16x3_warmup()
 
     def _register_sm90_bf16x3_warmup(self) -> None:
         vllm_config = get_current_vllm_config_or_none()
@@ -232,6 +234,22 @@ class GateLinear(ReplicatedLinear):
             K=self.weight.shape[1],
             E=self.weight.shape[0],
             max_tokens=vllm_config.scheduler_config.max_num_batched_tokens,
+        )
+
+    def _register_rocm_bf16x3_warmup(self) -> None:
+        from vllm.model_executor.layers.fused_moe.router import (
+            bf16x3_router_gemm_rocm,
+        )
+
+        vllm_config = get_current_vllm_config_or_none()
+        if (
+            vllm_config is None
+            or vllm_config.scheduler_config.max_num_batched_tokens
+            < bf16x3_router_gemm_rocm.MIN_TOKENS
+        ):
+            return
+        bf16x3_router_gemm_rocm.reduce_terms.register_warmup(
+            num_experts=self.weight.shape[0]
         )
 
     def _register_ll_fp32w_warmup(self) -> None:

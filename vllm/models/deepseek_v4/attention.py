@@ -467,6 +467,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
 
                     _COMPUTE_GLOBAL_TOPK_INDICES_AND_LENS_KERNEL.register_warmup()
                     _BUILD_FLASHINFER_MIXED_SPARSE_INDICES_KERNEL.register_warmup()
+            elif backend_name == "ROCM_FLASHMLA_SPARSE_DSV4":
+                from vllm.models.deepseek_v4.common.ops.cache_utils import (
+                    _DEQUANTIZE_AND_GATHER_K_CACHE_KERNEL,
+                )
+
+                _DEQUANTIZE_AND_GATHER_K_CACHE_KERNEL.register_warmup()
 
     def forward(
         self,

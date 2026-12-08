@@ -19,6 +19,7 @@ import torch
 import vllm.envs as envs
 from vllm.logger import init_logger
 from vllm.model_executor.warmup.attention_warmup import (
+    context_attention_warmup,
     mixed_batch_attention_warmup,
 )
 from vllm.model_executor.warmup.b12x_warmup import b12x_warmup
@@ -404,6 +405,9 @@ def kernel_warmup(worker: "Worker", *, process_local_only: bool = False):
             flashinfer_autotune(worker.model_runner)
 
     _warmup_flashinfer_attention(worker)
+
+    if enable_jit_warmup and current_platform.is_rocm():
+        context_attention_warmup(worker)
 
 
 def _flashinfer_autotune_skip_ops(runner: "GPUModelRunner") -> set[str] | None:

@@ -370,3 +370,39 @@ def test_rocm_bf16x3_dispatch_uses_aiter_below_min_tokens(
     out = gate_linear_mod.rocm_bf16x3_router_gemm_dispatch_impl(x, w, split)
     assert out.shape == (m, 128) and out.dtype == torch.float32
     assert calls == ([] if path == "linear" else [path])
+
+
+@pytest.mark.parametrize(
+    ("max_num_batched_tokens", "registered"), [(8192, True), (2047, False)]
+)
+def test_rocm_bf16x3_gate_registers_reduction_warmup(
+    monkeypatch, max_num_batched_tokens: int, registered: bool
+) -> None:
+    """A gfx950 fp32 gate warms the bf16x3 reduction only when a step can
+    reach MIN_TOKENS, the smallest batch that takes the bf16x3 path."""
+    from vllm.config import SchedulerConfig, VllmConfig, set_current_vllm_config
+    from vllm.model_executor.layers.fused_moe.router import (
+        bf16x3_router_gemm_rocm as rocm_bf16x3,
+    )
+    from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
+
+    vllm_config = VllmConfig(
+        scheduler_config=SchedulerConfig(
+            max_num_batched_tokens=max_num_batched_tokens,
+            max_model_len=max_num_batched_tokens,
+            is_encoder_decoder=False,
+        )
+    )
+    registry = JitWarmupRegistry(vllm_config)
+    with set_current_vllm_config(vllm_config), registry.activate():
+        gate = _make_gate(
+            monkeypatch,
+            is_rocm=True,
+            params_dtype=torch.float32,
+            input_size=6144,
+            output_size=128,
+            on_gfx950=True,
+        )
+    assert gate.allow_rocm_bf16x3_router_gemm
+    registrations = registry._registrations.get(rocm_bf16x3.reduce_terms, [])
+    assert registrations == ([((), {"num_experts": 128})] if registered else [])

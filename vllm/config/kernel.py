@@ -307,8 +307,10 @@ class KernelConfig:
     enable_rocm_segmented_attn_autotune: bool = False
     """If True, autotune ROCm segmented attention during kernel warmup on RDNA GPUs."""
 
-    enable_rocm_aiter_gemm_warmup: bool = False
-    """If True, run a dummy forward at every AITER tuned-GEMM token bucket up to
+    enable_rocm_aiter_gemm_warmup: bool = None  # type: ignore[assignment]
+    """Enabled by default on ROCm when AITER is on (`VLLM_ROCM_USE_AITER=1`),
+    except at `-O0` or with JIT warmup off; disable it for faster startup.
+    If True, run a dummy forward at every AITER tuned-GEMM token bucket up to
     `max_num_batched_tokens` during kernel warmup on ROCm, so AITER builds those
     kernels at startup instead of stalling the first requests that hit each
     bucket. Costs one dummy forward per bucket (164 at 8192 tokens)."""
@@ -537,6 +539,7 @@ class KernelConfig:
         "enable_flashinfer_autotune",
         "enable_cutedsl_warmup",
         "enable_jit_warmup",
+        "enable_rocm_aiter_gemm_warmup",
         mode="wrap",
     )
     @classmethod
@@ -555,6 +558,9 @@ class KernelConfig:
                 self.moe_backend, vllm_config.model_config.architectures
             )
         bind_passthrough_all2all_backend(self.moe_backend, vllm_config.parallel_config)
+        # Platforms that run it set it in apply_config_platform_defaults.
+        if self.enable_rocm_aiter_gemm_warmup is None:
+            self.enable_rocm_aiter_gemm_warmup = False
 
         platform_op_priority = current_platform.get_default_ir_op_priority(vllm_config)
         logger.debug(

@@ -1138,6 +1138,18 @@ class RocmPlatform(Platform):
         if model_config is not None and model_config.quantization is None:
             compilation_config.enable_custom_op_by_default("rms_norm_gated")
 
+        # AITER builds a Triton or FlyDSL kernel per GEMM M bucket on first
+        # use; build them at startup instead of stalling the first requests.
+        kernel_config = vllm_config.kernel_config
+        if kernel_config.enable_rocm_aiter_gemm_warmup is None:
+            from vllm.config.vllm import OptimizationLevel
+
+            kernel_config.enable_rocm_aiter_gemm_warmup = (
+                bool(rocm_aiter_ops.is_enabled())
+                and kernel_config.enable_jit_warmup is not False
+                and vllm_config.optimization_level > OptimizationLevel.O0
+            )
+
     @classmethod
     def check_and_update_config(cls, vllm_config: "VllmConfig") -> None:
         from vllm.config.compilation import CUDAGraphMode

@@ -16,6 +16,11 @@ weight, so the router costs a single hipBLASLt GEMM plus a reduction over the
 
 import torch
 
+from vllm.model_executor.warmup.jit_warmup_triton_helper import (
+    DispatchSpec,
+    TritonWarmupTensor,
+    triton_kernel_dispatcher_with_warmup,
+)
 from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 
@@ -25,6 +30,7 @@ __all__ = [
     "bf16x3_router_gemm",
     "is_supported",
     "platform_supported",
+    "reduce_terms",
     "split_bf16x3",
 ]
 
@@ -122,6 +128,40 @@ def _reduce_terms_kernel(
     tl.store(out_ptr + offs_m[:, None] * stride_om + offs_n[None, :], acc, mask=mask)
 
 
+def _reduce_terms_warmup_inputs(*, num_experts: int) -> list[dict[str, object]]:
+    # M is always >= MIN_TOKENS, so only Triton's divisible-by-16 and generic
+    # integer classes are reachable.
+    return [
+        dict(
+            y=TritonWarmupTensor(torch.float32, shape=(m, BF16X3_TERMS * num_experts)),
+            out=TritonWarmupTensor(torch.float32, shape=(m, num_experts)),
+        )
+        for m in (MIN_TOKENS, MIN_TOKENS + 1)
+    ]
+
+
+@triton_kernel_dispatcher_with_warmup(
+    kernel=_reduce_terms_kernel,
+    warmup_inputs=_reduce_terms_warmup_inputs,
+)
+def reduce_terms(y: torch.Tensor, out: torch.Tensor) -> DispatchSpec:
+    """Sum the `BF16X3_TERMS` column blocks of `y` into `out`."""
+    m, n = out.shape
+    # 64 rows/program keeps the accumulator small enough to stay in registers
+    # at the largest supported expert count.
+    block_m = 64
+    return (triton.cdiv(m, block_m),), dict(
+        M=m,
+        stride_ym=y.stride(0),
+        stride_om=out.stride(0),
+        N=n,
+        TERMS=BF16X3_TERMS,
+        BLOCK_M=block_m,
+        BLOCK_N=triton.next_power_of_2(n),
+        num_warps=4,
+    )
+
+
 def bf16x3_router_gemm(
     x: torch.Tensor,
     weight_split: torch.Tensor,
@@ -144,20 +184,5 @@ def bf16x3_router_gemm(
     # emits one column block per term and the reduction sums them.
     y = torch.empty((m, terms * n), dtype=torch.float32, device=x.device)
     torch.mm(x, weight_split.view(terms * n, k).T, out_dtype=torch.float32, out=y)
-
-    # 64 rows/program keeps the accumulator small enough to stay in registers
-    # at the largest supported expert count.
-    block_m = 64
-    _reduce_terms_kernel[(triton.cdiv(m, block_m),)](
-        y,
-        out,
-        m,
-        y.stride(0),
-        out.stride(0),
-        N=n,
-        TERMS=terms,
-        BLOCK_M=block_m,
-        BLOCK_N=triton.next_power_of_2(n),
-        num_warps=4,
-    )
+    reduce_terms(y, out)
     return out
